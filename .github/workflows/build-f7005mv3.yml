@@ -49,6 +49,8 @@ env:
   DEVICE_LABEL: F7005MV3
   UPSTREAM: fxfall/ZWRT
   UPSTREAM_REF: next
+  # 固定上游提交到设备现网版本 r0-a73ee05（2026-12-23，Linux 7.3.10），保证内核 ABI/模块 vermagic 一致
+  UPSTREAM_PIN: a73ee058fc781bc52e2872eb00ca7b637c405c75
   # ccache 编译缓存（参见 fxfall/ZWRT#269）
   CCACHE_COMPILERCHECK: content
   CCACHE_SLOPPINESS: file_macro,locale,time_macros
@@ -70,6 +72,9 @@ jobs:
         run: |
           git clone --depth 1 --branch "$UPSTREAM_REF" "https://github.com/$UPSTREAM.git" upstream
           cd upstream
+          # 固定上游提交（与设备现网固件同源，便于提取 ntfs3.ko 直接 insmod 或原地 sysupgrade）
+          git fetch --depth 1 origin "$UPSTREAM_PIN"
+          git checkout -q FETCH_HEAD
           SHA=$(git rev-parse --short HEAD)
           # tag 日期取上游 commit 的 UTC 日期（不是构建完成时间），
           # 保证所有变体无论排队多久或跨 UTC 午夜都算出完全相同的 tag
@@ -127,7 +132,6 @@ jobs:
       matrix:
         include:
           - variant: plain
-          - variant: full
     env:
       VARIANT: ${{ matrix.variant }}
       UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
@@ -193,11 +197,8 @@ jobs:
         run: |
           git clone --depth 1 --branch "$UPSTREAM_REF" "https://github.com/$UPSTREAM.git" ZWRT
           cd ZWRT
-          if [ "$(git rev-parse --short HEAD)" != "$UPSTREAM_SHA" ]; then
-            echo "上游在 prepare 之后有新提交，切换到锁定的 $UPSTREAM_SHA"
-            git fetch --depth 1 origin "$UPSTREAM_SHA"
-            git checkout -q FETCH_HEAD
-          fi
+          git fetch --depth 1 origin "$UPSTREAM_PIN"
+          git checkout -q FETCH_HEAD
           test "$(git rev-parse --short HEAD)" = "$UPSTREAM_SHA"
           git log -1 --format='%h %ad %s' --date=iso
 
@@ -271,10 +272,17 @@ jobs:
           CONFIG_DEVEL=y
           CONFIG_CCACHE=y
 
-          # 附加插件（仅此 3 个包：审计 2 包 + 频率调节，其余配置与上游默认一致）
+          # 附加插件：审计 2 包 + 频率调节 + NTFS3/ksmbd（NAS 用，其余配置与上游默认一致）
           CONFIG_PACKAGE_luci-app-zte-oc=y
           CONFIG_PACKAGE_luci-app-zte-audit=y
           CONFIG_PACKAGE_zte-audit=y
+          # NTFS3 读写内核模块 + UTF-8 NLS（保留 NTFS 盘数据直接挂载，中文文件名）
+          CONFIG_PACKAGE_kmod-fs-ntfs3=y
+          CONFIG_PACKAGE_kmod-nls-utf8=y
+          # 内核态 SMB 服务（ksmbd，SMB2/3 共享，供 Windows/手机访问）
+          CONFIG_PACKAGE_kmod-fs-ksmbd=y
+          CONFIG_PACKAGE_ksmbd-server=y
+          CONFIG_PACKAGE_luci-app-ksmbd=y
           EOF
 
           check() {
@@ -288,7 +296,9 @@ jobs:
               CONFIG_CCACHE \
               CONFIG_PACKAGE_luci-app-zte-oc \
               CONFIG_PACKAGE_luci-app-zte-audit \
-              CONFIG_PACKAGE_zte-audit
+              CONFIG_PACKAGE_zte-audit \
+              CONFIG_PACKAGE_kmod-fs-ntfs3 \
+              CONFIG_PACKAGE_kmod-nls-utf8
             do
               if grep -qx "${sym}=y" .config; then
                 echo "OK   ${sym}"
@@ -316,6 +326,11 @@ jobs:
           CONFIG_PACKAGE_luci-app-zte-oc=y
           CONFIG_PACKAGE_luci-app-zte-audit=y
           CONFIG_PACKAGE_zte-audit=y
+          CONFIG_PACKAGE_kmod-fs-ntfs3=y
+          CONFIG_PACKAGE_kmod-nls-utf8=y
+          CONFIG_PACKAGE_kmod-fs-ksmbd=y
+          CONFIG_PACKAGE_ksmbd-server=y
+          CONFIG_PACKAGE_luci-app-ksmbd=y
           EOF
             make defconfig 2>&1 | tee -a defconfig.log
             if ! check; then
@@ -325,6 +340,8 @@ jobs:
           fi
           echo "✓ 全部关键符号就绪"
           echo "ARCH=$(grep -oP '(?<=^CONFIG_TARGET_ARCH_PACKAGES=")[^"]+' .config || true)"
+          echo "--- NAS/ksmbd 可选包状态（缺失不阻断构建）"
+          grep -E '^CONFIG_PACKAGE_(kmod-fs-ksmbd|ksmbd-server|luci-app-ksmbd|kmod-nls-utf8)=' .config || true
 
       - name: Configure ${{ env.DEVICE_LABEL }} + plugins (full)
         if: matrix.variant == 'full'
@@ -534,6 +551,13 @@ jobs:
           PROF=$(find bin/targets -type f -name 'profiles.json' ! -path '*/packages/*' | head -1)
           test -n "$PROF" || { echo "::error::未找到 profiles.json"; exit 1; }
           cp -v "$MAN" "$PROF" ../out/
+          # 收集内核模块：供“不刷机、直接 insmod”路线使用（ntfs3 必需，nls_utf8/ksmbd 可选）
+          for m in ntfs3.ko nls_utf8.ko ksmbd.ko; do
+            src=$(find build_dir -type f -name "$m" 2>/dev/null | head -1)
+            echo "module $m => ${src:-NOT FOUND}"
+            [ -n "$src" ] && cp -v "$src" ../out/
+          done
+          test -f ../out/ntfs3.ko || { echo "::error::未找到 ntfs3.ko"; exit 1; }
           ls -lh ../out
           echo "IMAGE_COUNT=$(find ../out -maxdepth 1 -type f \( -name '*.bin' -o -name '*.itb' \) | wc -l)" >> "$GITHUB_ENV"
 
