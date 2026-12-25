@@ -37,7 +37,7 @@ def main() -> int:
     out = Path(args.out)
     files = sorted(
         p for p in out.iterdir()
-        if p.is_file() and (p.suffix in (".bin", ".itb", ".manifest") or p.name == "profiles.json")
+        if p.is_file() and (p.suffix in (".bin", ".itb", ".manifest", ".ko") or p.name == "profiles.json")
     )
     ups = [p for p in files if p.suffix == ".bin" and "sysupgrade" in p.name]
     if not ups:
