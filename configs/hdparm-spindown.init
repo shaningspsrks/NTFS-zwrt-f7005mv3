@@ -1,0 +1,11 @@
+#!/bin/sh /etc/rc.common
+# /etc/init.d/hdparm-spindown —— 开机兜底设置空闲停转
+START=95
+
+start() {
+	for d in /dev/sd[a-z]; do
+		[ -b "$d" ] || continue
+		/sbin/hdparm -S 60 "$d" >/dev/null 2>&1 && \
+			logger -t hdparm "spindown=5min set on $d (boot)"
+	done
+}
