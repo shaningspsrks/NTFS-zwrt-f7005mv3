@@ -544,8 +544,9 @@ jobs:
           PROF=$(find bin/targets -type f -name 'profiles.json' ! -path '*/packages/*' | head -1)
           test -n "$PROF" || { echo "::error::未找到 profiles.json"; exit 1; }
           cp -v "$MAN" "$PROF" ../out/
-          # 收集内核模块：供“不刷机、直接 insmod”路线使用（ntfs3 必需，nls_utf8/ksmbd 可选）
-          for m in ntfs3.ko nls_utf8.ko ksmbd.ko; do
+          # 收集内核模块：供“不刷机、直接 insmod”路线使用（ntfs3 必需，ksmbd 及其依赖可选）
+          # ksmbd.ko 依赖 oid_registry / nls_ucs2_utils / smb_compress / asn1_decoder，必须一并收集
+          for m in ntfs3.ko nls_utf8.ko ksmbd.ko oid_registry.ko nls_ucs2_utils.ko smb_compress.ko asn1_decoder.ko; do
             src=$(find build_dir -type f -name "$m" 2>/dev/null | head -1)
             echo "module $m => ${src:-NOT FOUND}"
             [ -n "$src" ] && cp -v "$src" ../out/
