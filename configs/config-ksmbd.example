@@ -1,0 +1,14 @@
+# /etc/config/ksmbd —— 共享配置示例
+# 生产环境建议 guest_ok 设为 'no'，并用 /usr/sbin/ksmbd.adduser -a -p <密码> <用户名> 添加账号
+config globals
+	option 'workgroup' 'WORKGROUP'
+	option 'description' 'H1 NAS'
+
+config share
+	option 'name' 'H1'
+	option 'path' '/mnt/h1'
+	option 'comment' 'USB HDD NAS'
+	option 'browseable' 'yes'
+	option 'read_only' 'no'
+	option 'guest_ok' 'yes'
+	option 'force_root' '1'
