@@ -1,79 +1,116 @@
-# zwrt-f7005mv3
+# ZTE F7005MV3（ZX279133）NTFS3 + ksmbd NAS 固件与配置
 
-GitHub Actions 在线编译 [fxfall/ZWRT](https://github.com/fxfall/ZWRT) 的 **ZTE ZXHN F7005MV3**（`zte,f7005mv3` / `zte,zxhn-f7005mv3`，中国移动定制版）固件。
+基于 ZWRT `r0-a73ee05`（Linux 7.3.10，aarch64）同源编译的**免刷机 NTFS3 内核模块 + ksmbd SMB 共享**方案，用于把 USB 3.0 上的 NTFS 硬盘（免格式化、免拷数据）直接挂成家庭 NAS。
 
-**纯上游编译**：直接克隆上游 `next`（v4.0 分支），不打补丁、不注入 `files/`、不改任何源码，仅通过 `.config` 选择目标与软件包。
+> 本仓库只含编译产物、构建工作流与脱敏配置模板，**不含任何账号密码、代理订阅或密钥**。请自行设置 SMB 密码并按需修改 UUID / IP。
 
-## 机型信息
+## 目录说明
 
-| 项 | 值 |
-|---|---|
-| Target | `zte / zx279133` |
-| Profile | `DEVICE_zte_f7005mv3` |
-| SoC | ZX279133（双核 A53）/ 512 MiB |
-| 网口 | 10G XG-PON / 10G-EPON 光口 + 1× 2.5G + 3× 1G + 双 USB |
-| 架构 | `aarch64_cortex-a53` |
+| 路径 | 用途 |
+| --- | --- |
+| `firmware/zwrt-a73ee05-ntfs3.zip` | 完整云构建产物（sysupgrade.bin + 模块 + manifest），适合整包刷机或提取模块 |
+| `modules/*.ko` | 7 个现成内核模块，vermagic 均为 `7.3.10 SMP preempt mod_unload aarch64`，可直接 insmod |
+| `.github/workflows/build-f7005mv3.yml` | GitHub Actions 云构建工作流（锁定上游提交，只编 plain 变体） |
+| `.github/scripts/package_artifacts.py` | 产物打包脚本（过滤条件加入 `.ko`） |
+| `configs/` | 已验证的设备配置模板（fstab、ksmbd、modules.d、hdparm 空闲停转） |
 
-## 构建版本与工作流
+## 编译信息
 
-只有一个工作流 `Build ZWRT F7005MV3`：用 **matrix 并行构建 plain、full 两个变体**（同一上游提交、同一次 run），全部编译完成后由唯一的 publish job 统一发布。
+- 上游：`fxfall/ZWRT`，锁定 `a73ee058fc781bc52e2872eb00ca7b637c405c75`（= r0-a73ee05，Linux 7.3.10）
+- 追加包：`kmod-fs-ntfs3`、`kmod-nls-utf8`、`kmod-fs-ksmbd`、`ksmbd-server`、`luci-app-ksmbd`、`luci-app-zte-audit`、`zte-audit`
+- 注意：锁定的源码中尚无 `luci-app-zte-oc`，已从配置中移除
+- 构建耗时约 1–1.5 小时（免费 2 核 runner）；产物发布到 fork 仓库自己的 Releases
+- 重新构建：仓库 Actions → **Build ZWRT F7005MV3** → Run workflow（Branch `main-v2`，tag 留空）
 
-| 变体 | 内容 | Release tag |
-|---|---|---|
-| plain | 上游默认配置 + 审计插件 + 频率调节（3 个包） | `zwrt-F7005MV3-<上游提交日期>-<sha>` |
-| full | 额外编入 8 组插件（14 个包） | 同 plain（共用同一 tag / Release） |
+## 模块清单与加载顺序
 
-两套固件**合并发布到同一个 Release**：plain 为原名，full 版文件名带 `-full` 后缀，可按需选刷。两个变体互不影响：某个变体失败时，已成功的变体仍会正常发布。
+`ntfs3.ko` 和 `ksmbd.ko` 是同一次内核编译的产物，未开启 MODVERSIONS，vermagic 一致，可直接加载：
 
-**plain 版** = 上游默认配置 + 仅 `luci-app-zte-audit` + `zte-audit` + `luci-app-zte-oc` 这 3 个包（配置里除这三个包外与上游默认完全一致，仍生成 `initramfs.itb`；编译后校验 manifest 中包含这三个包，缺一即失败）。
+```sh
+# 基础库（内核已内建 libmd5 / libarc4 / libsha512，无需额外 .ko）
+insmod /lib/modules/7.3.10/asn1_decoder.ko
+insmod /lib/modules/7.3.10/oid_registry.ko
+insmod /lib/modules/7.3.10/nls_ucs2_utils.ko
+insmod /lib/modules/7.3.10/smb_compress.ko
+insmod /lib/modules/7.3.10/ksmbd.ko
+insmod /lib/modules/7.3.10/nls_utf8.ko
+insmod /lib/modules/7.3.10/ntfs3.ko
+```
 
-**full 版额外编入的 8 组插件**（14 个包，都是上游树内置包，无 feed、无源码改动）：
+开机自动加载：
 
-- `luci-app-zte-iptv` + `zte-iptv-omcproxy` + `zte-iptv-msd` — ZTE IPTV（二层桥 / 组播代理 / MSD Hub）
-- `luci-app-prism` — 轻量透明代理 + NPU TUN 直通
-- `luci-app-flowproxy` — 流量分流
-- `mcfast` — 组播入口 eBPF 快转
-- `luci-app-lumen` — 轻量纯 C 边缘网关（DNS/DDNS/ACME/TLS 反代/中继）
-- `luci-app-zmesh` + `zmeshd` + `zmeshd-ir` + `zmesh-ctl` — ZMesh 控制面（原厂/零注入 EasyMesh / AiMesh / QWRT 纳管 / FTTR 零配置）
-- `luci-app-zte-oc` — ZX279133 NPU / CCI / NPPT 频率调节（运行时超频，带 20 秒确认/回滚与开机崩溃哨兵）
-- `luci-app-zte-audit` + `zte-audit` — NPU 协调 L7 行为审计（QUICv2 数据面 / SQM mark / 流式快照）
+```sh
+cp configs/90-ntfs3 /etc/modules.d/90-ntfs3
+cp configs/41-fs-ksmbd /etc/modules.d/41-fs-ksmbd
+```
 
-full 版为支持 eBPF（mcfast）额外启用宿主 LLVM 工具链（不再启用内核 BTF）；
-编译后会校验 manifest 中 14 个包全部进镜像，缺一即失败。
+## 方案 A：不刷机，直接挂 NTFS（推荐）
 
-## 触发方式
+1. 把 `modules/` 下 7 个 `.ko` 传到设备的 `/lib/modules/7.3.10/`，按上面顺序加载。
+2. 插上 NTFS 硬盘，用 `blkid /dev/sda1` 查 UUID，先只读验证数据：
 
-- **Actions → 选工作流 `Build ZWRT F7005MV3` → Run workflow**，一次触发构建 plain + full 两个变体
-- 编译成功后**自动发布到 Releases**（tag 见上表），同名 tag 重复构建会覆盖资产
-- `tag` 输入可选：留空自动生成（日期取上游 commit 的 UTC 日期；由 prepare job 统一解析一次，所有变体共用），填了则用你的 tag
-- 修改 `.md` 或工作流文件本身不会触发构建
-- 工作流内分三个 job：`prepare` 解析上游提交并预检 feed pin → `build`（matrix: plain / full）并行编译 → `publish` 一次上传所有已成功变体的 zip、生成 notes；只保留最新 **3 份** Release（按 Release 实际发布时间清理，自定义 tag 的 Release 也计入）
+```sh
+mount -t ntfs3 -o ro,noatime,iocharset=utf8 /dev/sda1 /mnt/h1
+ls /mnt/h1
+```
 
-## 产物
+3. 确认无误后卸载，按 `configs/fstab.example` 写入 `/etc/config/fstab`（替换 UUID、关闭 `anon_mount`），重新挂载为读写：
 
-同时出现在 **Releases** 和 Actions artifact（保留 30 天）里，**每个变体一个压缩包（`*.zip`）**：
+```sh
+umount /mnt/h1
+/etc/init.d/fstab restart
+mount | grep h1
+```
 
-- `*squashfs-sysupgrade.zip` / `*squashfs-sysupgrade-full.zip` — 网页升级（保留配置刷写）；full 版带 `-full` 后缀
-  - 压缩包内含：`*squashfs-sysupgrade*.bin`、`*initramfs.itb`（**仅 plain 版提供**，full 版不含）、`*.manifest`、`profiles.json`、`sha256sums`
-- 解压后在该目录执行 `sha256sum -c sha256sums` 即可校验固件、manifest 与 profiles.json（`sha256sums` 按最终文件名重新生成）
+`iocharset=utf8` 很关键：否则 NTFS 里的中文文件名会乱码。
 
-Release notes 含版本说明（ZWRT 版本 / ImmortalWrt 基线 / 内核）、插件信息（plain 含 3 个包（审计 2 包 + 频率调节）、full 含 8 组共 14 个包，按实际发布的变体动态生成）与压缩包 sha256 校验值。
+## 方案 B：整包刷机
 
-Actions artifact 名为 `zwrt-F7005MV3-{plain,full}-<上游短 SHA>`，Release tag 为 `zwrt-F7005MV3-<上游提交日期>-<上游短 SHA>`。
+解压 `firmware/zwrt-a73ee05-ntfs3.zip`，在 LuCI 里用 `sysupgrade.bin` 保留配置刷写。同源同版本，仅多几个包；刷前建议备份 `/etc/config/` 与自定义脚本。(zip 内还含 `ntfs3.ko / nls_utf8.ko / ksmbd.ko` 及各依赖模块、manifest、sha256sums。)
 
-## 刷机红线
+## 启用 SMB 共享（ksmbd）
 
-TTL 刷机教程与分区说明见上游 [`docs/README.md`](https://github.com/fxfall/ZWRT/blob/next/docs/README.md)。
-本仓库只负责编译，**不保证**刷机安全性；F7005MV3 在上游文档中标注已实测，但首次刷机需按文档修改并保存 U-Boot 环境变量，刷机前务必通读上游文档。
+1. 从固件的 squashfs 或 `firmware/zwrt-a73ee05-ntfs3.zip` 提取用户态工具：
+   `ksmbd.tools`、`ksmbd.addshare`、`ksmbd.adduser`、`ksmbd.control`、`ksmbd.mountd`、
+   以及动态库 `libnl-3.so.200.26.0`、`libnl-genl-3.so.200.26.0`（并建 `libnl-3.so.200` / `libnl-genl-3.so.200` 软链）
+2. 部署 `configs/ksmbd.conf.template` 到 `/etc/ksmbd/ksmbd.conf.template`、`configs/config-ksmbd.example` 到 `/etc/config/ksmbd`（按需修改）
+3. 创建 SMB 账号（**请换成自己的密码**）：
 
-## 注意
+```sh
+/usr/sbin/ksmbd.adduser -a -p 'YOUR_PASSWORD' YOUR_USER
+/etc/init.d/ksmbd enable
+/etc/init.d/ksmbd start
+cat /sys/class/ksmbd-control/stats   # 应显示 2 running 445 ...
+```
 
-- 免费 runner（2 核 / 14 GB 可用）单次编译约 1–1.5 小时，`timeout-minutes: 355`。
-- `dl/` 与 `.ccache` 均做了 actions/cache（ccache 上限 2G，`dl` 与 `ccache` 均按机型+变体分组，同变体复用缓存），第二次起编译明显变快；发布阶段会自动清理旧缓存，按分组各保留最新 1 份。
-- 本仓库不保存任何账号密码，属于纯公开构建配置。
+4. 客户端连接：
+   - Windows：`\\<路由器IP>\H1`，或映射为网络驱动器
+   - iPhone/iPad/Mac：「文件」App / 访达 → 连接服务器 → `smb://<路由器IP>`，选注册用户
 
-## 补发 Release
+### 兼容性说明
 
-若某次构建成功但发布步骤失败/被跳过，用 `Backfill release from artifact` 工作流：
-需填写 4 个必填项：该次 run 的 **run id**（不是 run number）、Release tag、机型展示名 `device_label`（如 `F7005MV3`）、机型代号 `device`（如 `zte_f7005mv3`），runner 会把那次 artifact 直接发成 Release。
-上游 `sha` / 版本号优先取自产物里的 meta JSON；若目标 Release 已存在，会先拉取其现有资产再重写 notes，不会丢掉其它变体的记录（发布 job 仍持有 `publish-zte_f7005mv3` 锁，与补发流程共用，避免并发写）。
+- `ksmbd.conf.template` 里关闭了 `smb2 leases`、`oplocks`、`multi channel`，`server signing = auto`：
+  解决了 WPS 打开网络盘文档时卡死（内核日志 `Failed to send message: -32`），同时兼容苹果 SMB 客户端。
+- 默认未启用 mDNS(Bonjour) 与 WS-Discovery 广播，设备不会主动出现在网络邻居里，需手动输入地址连接。如需自动发现，可另行安装 `umdns`（部分版本的 jail/seccomp 会阻止多播发包，需设 `option jail 0`）或 `wsdd2`。
+
+## 硬盘空闲自动停转（可选）
+
+```sh
+apk add --no-cache hdparm
+cp configs/90-hdparm-spindown /etc/hotplug.d/block/90-hdparm-spindown
+cp configs/hdparm-spindown.init /etc/init.d/hdparm-spindown
+chmod 755 /etc/init.d/hdparm-spindown
+/etc/init.d/hdparm-spindown enable
+/etc/init.d/hdparm-spindown start
+```
+
+`hdparm -S 60` = 空闲 5 分钟停转（想改 20 分钟用 `-S 240`）。实测 USB 桥接会透传该命令，唤醒约 2 秒。注意 `hdparm` 装在 overlay 上，重刷固件会丢，需要重装。
+
+拔盘前务必：`停 ksmbd` → `sync` → `umount /mnt/h1`，确认 `mount | grep sda1` 无输出后再拔。
+
+## 已知限制
+
+- 内核 7.3.10 默认无 FUSE/NTFS3，模块必须与设备内核同版本（vermagic 一致）；不同固件版本不能混用。
+- 部分 USB 硬盘盒桥接在拔盘/休眠时返回 `SG_IO: bad/missing sense data`、`Synchronize Cache(10) failed`，属常见现象，不影响正常读写与停转。
+- 若 NTFS 卷存在历史坏块，挂载时会提示 `Volume contains 2 bad blocks`；重要数据请另做备份。
+- 本方案仅供个人学习与家庭使用，刷机/加载内核模块有风险，请自行备份数据。
