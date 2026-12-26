@@ -1,0 +1,15 @@
+#!/bin/sh
+# /etc/hotplug.d/block/90-hdparm-spindown
+# 块设备插入后设置空闲 5 分钟自动停转（hdparm -S 60，单位 5 秒）
+# 需先 apk add --no-cache hdparm
+[ "$ACTION" = "add" ] || exit 0
+[ "$DEVTYPE" = "disk" ] || exit 0
+case "$DEVNAME" in
+	sd*) ;;
+	*) exit 0 ;;
+esac
+[ -x /sbin/hdparm ] || exit 0
+sleep 3
+[ -b "/dev/$DEVNAME" ] || exit 0
+/sbin/hdparm -S 60 "/dev/$DEVNAME" >/dev/null 2>&1 && \
+	logger -t hdparm "spindown=5min set on /dev/$DEVNAME"
